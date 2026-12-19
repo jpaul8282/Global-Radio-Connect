@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">World Radio</string>
+    <string name="app_tagline">Global Live Radio &amp; Real-Time AI Translator</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="nav_discover">Channels</string>
+    <string name="nav_translate">Translate</string>
+    <string name="nav_chatbox">Chatbox</string>
+    <string name="nav_profile">Account</string>
+    <string name="search_stations_hint">Search global stations, cities, languages…</string>
+    <string name="translate_input_hint">Paste or speak heard broadcast text…</string>
+    <string name="chat_input_hint">Message listeners on this frequency…</string>
+    <string name="ai_host_hint">Ask AI Host about this station or culture…</string>
+    <string name="ssf_badges_title">SSF Security &amp; Compliance</string>
+    <string name="mic_permission_rationale">Microphone permission is used only when you tap Listen &amp; Translate to transcribe live speaker audio.</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>

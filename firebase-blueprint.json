@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated listener profile and account settings including avatar, preferred translation language, and streaming preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User's public display name (1-60 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Owner-only email address from Google Sign-In."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short listener bio (max 240 chars)."
+        },
+        "avatarId": {
+          "type": "string",
+          "description": "Selected avatar preset identifier or custom_photo."
+        },
+        "targetLanguage": {
+          "type": "string",
+          "description": "Preferred target translation language name."
+        },
+        "autoTranslate": {
+          "type": "boolean",
+          "description": "Whether real-time broadcast translation runs automatically."
+        },
+        "streamQuality": {
+          "type": "string",
+          "enum": ["HIGH", "LOW_DATA"],
+          "description": "Preferred audio stream quality tier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "avatarId",
+        "targetLanguage",
+        "autoTranslate",
+        "streamQuality",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteStation": {
+      "title": "FavoriteStation",
+      "description": "A bookmarked live world radio station saved to the user's cloud library.",
+      "type": "object",
+      "properties": {
+        "stationUuid": {
+          "type": "string",
+          "description": "Unique station identifier."
+        },
+        "name": {
+          "type": "string",
+          "description": "Station broadcast name."
+        },
+        "country": {
+          "type": "string",
+          "description": "Broadcast country name."
+        },
+        "language": {
+          "type": "string",
+          "description": "Primary broadcast language."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "HTTPS stream endpoint URL."
+        },
+        "faviconUrl": {
+          "type": "string",
+          "description": "Optional station artwork URL."
+        },
+        "tags": {
+          "type": "string",
+          "description": "Comma-separated genre tags."
+        },
+        "codec": {
+          "type": "string",
+          "description": "Audio codec such as MP3 or AAC."
+        },
+        "bitrate": {
+          "type": "integer",
+          "description": "Audio stream bitrate in kbps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "stationUuid",
+        "name",
+        "country",
+        "language",
+        "streamUrl",
+        "bitrate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedTranslation": {
+      "title": "SavedTranslation",
+      "description": "A saved real-time radio broadcast translation with cultural context.",
+      "type": "object",
+      "properties": {
+        "stationName": {
+          "type": "string",
+          "description": "Name of the radio station."
+        },
+        "stationCountry": {
+          "type": "string",
+          "description": "Country of the radio station."
+        },
+        "sourceLanguage": {
+          "type": "string",
+          "description": "Detected or declared broadcast language."
+        },
+        "targetLanguage": {
+          "type": "string",
+          "description": "User's target translation language."
+        },
+        "originalText": {
+          "type": "string",
+          "description": "Original broadcast phrase or transcript."
+        },
+        "translatedText": {
+          "type": "string",
+          "description": "AI-translated text."
+        },
+        "culturalNote": {
+          "type": "string",
+          "description": "Optional cultural or context annotation."
+        },
+        "pronunciationGuide": {
+          "type": "string",
+          "description": "Optional phonetic pronunciation guide."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "stationName",
+        "stationCountry",
+        "sourceLanguage",
+        "targetLanguage",
+        "originalText",
+        "translatedText",
+        "createdAt"
+      ]
+    },
+    "ChannelMessage": {
+      "title": "ChannelMessage",
+      "description": "A real-time listener chat message in a station's interactive chatbox.",
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "type": "string",
+          "description": "Sanitized channel/station ID matching the parent path."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the sender."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the sender."
+        },
+        "authorAvatarId": {
+          "type": "string",
+          "description": "Avatar preset ID of the sender."
+        },
+        "stationName": {
+          "type": "string",
+          "description": "Station display name for context."
+        },
+        "text": {
+          "type": "string",
+          "description": "Chat message content."
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["TEXT", "TRANSLATION_SHARE"],
+          "description": "Kind of chat message."
+        },
+        "translatedText": {
+          "type": "string",
+          "description": "Optional inline translated message text."
+        },
+        "targetLanguage": {
+          "type": "string",
+          "description": "Optional target language of translatedText."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "channelId",
+        "authorId",
+        "authorName",
+        "authorAvatarId",
+        "stationName",
+        "text",
+        "messageType",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-isolated listener profile and account settings."
+    },
+    "/users/{userId}/favorites/{stationId}": {
+      "schema": {
+        "$ref": "#/entities/FavoriteStation"
+      },
+      "description": "Per-user bookmarked radio stations."
+    },
+    "/users/{userId}/translations/{translationId}": {
+      "schema": {
+        "$ref": "#/entities/SavedTranslation"
+      },
+      "description": "Per-user saved AI translation log."
+    },
+    "/channels/{channelId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/ChannelMessage"
+      },
+      "description": "Real-time station listener chatbox messages."
+    }
+  }
+}

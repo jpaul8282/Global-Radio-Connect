@@ -1,0 +1,255 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 60 &&
+             data.avatarId is string &&
+             data.avatarId.size() >= 1 &&
+             data.avatarId.size() <= 40 &&
+             data.targetLanguage is string &&
+             data.targetLanguage.size() >= 2 &&
+             data.targetLanguage.size() <= 40 &&
+             data.autoTranslate is bool &&
+             data.streamQuality is string &&
+             data.streamQuality in ['HIGH', 'LOW_DATA'] &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidFavoriteStation(data) {
+      return data.stationUuid is string &&
+             data.stationUuid.size() >= 1 &&
+             data.stationUuid.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.country is string &&
+             data.country.size() <= 80 &&
+             data.language is string &&
+             data.language.size() <= 80 &&
+             data.streamUrl is string &&
+             data.streamUrl.size() >= 8 &&
+             data.streamUrl.size() <= 500 &&
+             data.streamUrl.matches('^https://.*') &&
+             data.bitrate is int &&
+             data.bitrate >= 0 &&
+             data.bitrate <= 2000 &&
+             (!('faviconUrl' in data) || (data.faviconUrl is string && data.faviconUrl.size() <= 500)) &&
+             (!('tags' in data) || (data.tags is string && data.tags.size() <= 200)) &&
+             (!('codec' in data) || (data.codec is string && data.codec.size() <= 30)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidSavedTranslation(data) {
+      return data.stationName is string &&
+             data.stationName.size() >= 1 &&
+             data.stationName.size() <= 120 &&
+             data.stationCountry is string &&
+             data.stationCountry.size() <= 80 &&
+             data.sourceLanguage is string &&
+             data.sourceLanguage.size() >= 1 &&
+             data.sourceLanguage.size() <= 60 &&
+             data.targetLanguage is string &&
+             data.targetLanguage.size() >= 1 &&
+             data.targetLanguage.size() <= 60 &&
+             data.originalText is string &&
+             data.originalText.size() >= 1 &&
+             data.originalText.size() <= 2000 &&
+             data.translatedText is string &&
+             data.translatedText.size() >= 1 &&
+             data.translatedText.size() <= 2000 &&
+             (!('culturalNote' in data) || (data.culturalNote is string && data.culturalNote.size() <= 1000)) &&
+             (!('pronunciationGuide' in data) || (data.pronunciationGuide is string && data.pronunciationGuide.size() <= 500)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidChannelMessage(data, pathChannelId) {
+      return data.channelId is string &&
+             data.channelId == pathChannelId &&
+             isValidId(data.channelId) &&
+             data.authorId is string &&
+             data.authorId.size() >= 1 &&
+             data.authorId.size() <= 128 &&
+             data.authorName is string &&
+             data.authorName.size() >= 1 &&
+             data.authorName.size() <= 60 &&
+             data.authorAvatarId is string &&
+             data.authorAvatarId.size() >= 1 &&
+             data.authorAvatarId.size() <= 40 &&
+             data.stationName is string &&
+             data.stationName.size() >= 1 &&
+             data.stationName.size() <= 120 &&
+             data.text is string &&
+             data.text.size() >= 1 &&
+             data.text.size() <= 1000 &&
+             data.messageType is string &&
+             data.messageType in ['TEXT', 'TRANSLATION_SHARE'] &&
+             (!('translatedText' in data) || (data.translatedText is string && data.translatedText.size() <= 1000)) &&
+             (!('targetLanguage' in data) || (data.targetLanguage is string && data.targetLanguage.size() <= 40)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // User profile & account settings (strictly owner-isolated PII)
+    match /users/{userId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'avatarId', 'targetLanguage',
+                         'autoTranslate', 'streamQuality', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'bio', 'avatarId',
+                         'targetLanguage', 'autoTranslate', 'streamQuality',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'bio', 'avatarId',
+                         'targetLanguage', 'autoTranslate', 'streamQuality', 'updatedAt'
+                       ]);
+
+      // Bookmarked world radio stations
+      match /favorites/{stationId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(userId) && isValidId(stationId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(stationId) &&
+                         incoming().keys().hasAll([
+                           'stationUuid', 'name', 'country', 'language',
+                           'streamUrl', 'bitrate', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'stationUuid', 'name', 'country', 'language',
+                           'streamUrl', 'faviconUrl', 'tags', 'codec',
+                           'bitrate', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidFavoriteStation(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(stationId) &&
+                         incoming().stationUuid == existing().stationUuid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidFavoriteStation(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'country', 'language', 'streamUrl',
+                           'faviconUrl', 'tags', 'codec', 'bitrate', 'updatedAt'
+                         ]);
+      }
+
+      // Saved broadcast translations
+      match /translations/{translationId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(userId) && isValidId(translationId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(translationId) &&
+                         incoming().keys().hasAll([
+                           'stationName', 'stationCountry', 'sourceLanguage',
+                           'targetLanguage', 'originalText', 'translatedText', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'stationName', 'stationCountry', 'sourceLanguage',
+                           'targetLanguage', 'originalText', 'translatedText',
+                           'culturalNote', 'pronunciationGuide', 'createdAt'
+                         ]) &&
+                         isValidSavedTranslation(incoming());
+
+        allow update: if false;
+      }
+    }
+
+    // Live interactive station chatbox (signed-in users, channel-scoped query enforcement)
+    match /channels/{channelId}/messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(channelId) && isValidId(messageId);
+      allow list: if isSignedIn() && isValidId(channelId) && existing().channelId == channelId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(channelId) &&
+                       isValidId(messageId) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'channelId', 'authorId', 'authorName', 'authorAvatarId',
+                         'stationName', 'text', 'messageType', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'channelId', 'authorId', 'authorName', 'authorAvatarId',
+                         'stationName', 'text', 'messageType', 'translatedText',
+                         'targetLanguage', 'createdAt'
+                       ]) &&
+                       isValidChannelMessage(incoming(), channelId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(channelId) &&
+                       isValidId(messageId) &&
+                       existing().authorId == request.auth.uid &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().channelId == existing().channelId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().messageType == existing().messageType &&
+                       isValidChannelMessage(incoming(), channelId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'text', 'translatedText', 'targetLanguage'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(channelId) &&
+                       isValidId(messageId) &&
+                       existing().authorId == request.auth.uid;
+    }
+  }
+}

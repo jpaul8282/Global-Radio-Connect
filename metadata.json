@@ -1,0 +1,6 @@
+{
+  "name": "World Radio",
+  "description": "Global live radio streaming with real-time AI translation, interactive chatbox, foldable adaptive layouts, and secure user profiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
