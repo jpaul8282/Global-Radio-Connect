@@ -331,6 +331,20 @@ object WorldRadioCatalog {
             status = "VERIFIED",
             summary = "Supports Compact, Medium Rail, Expanded Two-Pane, Book Posture vertical hinge split, and Tabletop horizontal hinge split.",
             category = "Adaptive UI"
+        ),
+        SsfSecurityBadge(
+            id = "overlay_auto_safe",
+            title = "PiP Subtitles & Android Auto Safe",
+            status = "COMPLIANT",
+            summary = "Live CC subtitles use an in-app bar and Android PiP with zero SYSTEM_ALERT_WINDOW. Android Auto MediaLibraryService validates HTTPS streams.",
+            category = "Privacy"
+        ),
+        SsfSecurityBadge(
+            id = "stream_health_ci",
+            title = "Health Probes & Signed AAB Pipeline",
+            status = "ACTIVE",
+            summary = "MODERN_TLS HEAD/Range probes cache stream health with offline fallback, paired with GitHub Actions CI and ephemeral keystore AAB signing.",
+            category = "Reliability"
         )
     )
 

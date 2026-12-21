@@ -14,4 +14,13 @@
     <string name="ssf_badges_title">SSF Security &amp; Compliance</string>
     <string name="mic_permission_rationale">Microphone permission is used only when you tap Listen &amp; Translate to transcribe live speaker audio.</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="widget_description">Control live world radio playback and view the latest translated broadcast line.</string>
+    <string name="widget_live_status_desc">Live broadcast status indicator</string>
+    <string name="widget_default_status">STANDBY</string>
+    <string name="widget_default_subtitle">Tap Play to tune live global radio</string>
+    <string name="widget_play_label">Play</string>
+    <string name="widget_pause_label">Pause</string>
+    <string name="widget_next_label">Next</string>
+    <string name="widget_play_pause_desc">Play or pause live radio</string>
+    <string name="widget_next_station_desc">Switch to next curated radio station</string>
 </resources>

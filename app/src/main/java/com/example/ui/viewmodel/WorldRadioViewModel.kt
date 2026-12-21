@@ -4,7 +4,10 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.ConnectivityMonitor
+import com.example.data.local.SubtitlePreferences
 import com.example.data.local.UserPreferencesDataStore
+import com.example.data.local.WidgetSnapshot
 import com.example.data.model.ChannelMessage
 import com.example.data.model.ChatMessageType
 import com.example.data.model.FavoriteStation
@@ -14,12 +17,16 @@ import com.example.data.model.StreamQuality
 import com.example.data.model.TranslationResult
 import com.example.data.model.UserProfile
 import com.example.data.model.WorldRadioCatalog
+import com.example.data.remote.StationHealthRecord
+import com.example.data.remote.StreamHealthChecker
+import com.example.data.remote.StreamHealthStatus
 import com.example.data.repository.FirestoreRepository
 import com.example.data.repository.RadioRepository
 import com.example.data.repository.TranslationAiRepository
 import com.example.media.PlaybackState
 import com.example.media.RadioPlayerController
 import com.example.security.UrlValidator
+import com.example.ui.components.LiveSubtitleState
 import com.example.ui.state.AiHostUiState
 import com.example.ui.state.TranslationUiState
 import com.example.ui.state.UiState
@@ -61,7 +68,10 @@ class WorldRadioViewModel(
     private val radioRepository: RadioRepository,
     private val aiRepository: TranslationAiRepository,
     private val preferencesDataStore: UserPreferencesDataStore,
-    private val playerController: RadioPlayerController
+    private val playerController: RadioPlayerController,
+    private val streamHealthChecker: StreamHealthChecker = StreamHealthChecker(),
+    private val connectivityMonitor: ConnectivityMonitor? = null,
+    private val onWidgetUpdated: (() -> Unit)? = null
 ) : ViewModel() {
 
     val playbackState: StateFlow<PlaybackState> = playerController.playbackState
@@ -110,14 +120,33 @@ class WorldRadioViewModel(
     private val _sleepTimerRemainingSeconds = MutableStateFlow<Int?>(null)
     val sleepTimerRemainingSeconds: StateFlow<Int?> = _sleepTimerRemainingSeconds.asStateFlow()
 
+    private val _stationHealthMap = MutableStateFlow<Map<String, StationHealthRecord>>(emptyMap())
+    val stationHealthMap: StateFlow<Map<String, StationHealthRecord>> = _stationHealthMap.asStateFlow()
+
+    private val _isOnline = MutableStateFlow(connectivityMonitor?.isCurrentlyOnline() ?: true)
+    val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
+
+    private val _isShowingCachedData = MutableStateFlow(false)
+    val isShowingCachedData: StateFlow<Boolean> = _isShowingCachedData.asStateFlow()
+
+    private val _fallbackSuggestion = MutableStateFlow<RadioStation?>(null)
+    val fallbackSuggestion: StateFlow<RadioStation?> = _fallbackSuggestion.asStateFlow()
+
+    private val _subtitleState = MutableStateFlow(LiveSubtitleState())
+    val subtitleState: StateFlow<LiveSubtitleState> = _subtitleState.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private var translationJob: Job? = null
+    private var secondarySubtitleJob: Job? = null
     private var aiHostJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var healthProbeJob: Job? = null
     private var lastAutoTranslatedKey: Pair<String, String>? = null
     private var pendingRestoreStationId: String? = null
+    private var reconnectAttempts = 0
 
     val userProfileState: StateFlow<UiState<UserProfile?>> =
         firestoreRepository.observeUserProfile(currentUserId)
@@ -242,6 +271,45 @@ class WorldRadioViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            preferencesDataStore.observeSubtitlePreferences(currentUserId).collect { prefs ->
+                _subtitleState.value = _subtitleState.value.copy(
+                    preferences = prefs,
+                    primaryLanguage = currentTargetLanguage()
+                )
+            }
+        }
+        viewModelScope.launch {
+            connectivityMonitor?.observeOnlineStatus()?.collect { online ->
+                val wasOffline = !_isOnline.value
+                _isOnline.value = online
+                if (!online) {
+                    _events.tryEmit("Offline — showing cached stations and history")
+                } else if (wasOffline) {
+                    _events.tryEmit("Back online — refreshing live channels")
+                    loadStations()
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackState
+                .map { Triple(it.currentStation.id, it.isPlaying, it.errorMessage) }
+                .distinctUntilChanged()
+                .collect { (_, isPlaying, errorMessage) ->
+                    if (isPlaying) {
+                        reconnectAttempts = 0
+                        reconnectJob?.cancel()
+                        _fallbackSuggestion.value = null
+                    }
+                    syncWidgetSnapshot(
+                        subtitleLine = _subtitleState.value.primaryText
+                            .ifBlank { playbackState.value.liveIcyMetadata.orEmpty() }
+                    )
+                    if (!errorMessage.isNullOrBlank()) {
+                        handleStreamPlaybackFailure()
+                    }
+                }
+        }
         loadStations()
     }
 
@@ -288,13 +356,26 @@ class WorldRadioViewModel(
     ) {
         viewModelScope.launch {
             _stationsState.value = UiState.Loading
+            if (!_isOnline.value) {
+                val cached = preferencesDataStore.observeCachedStations().first()
+                    .ifEmpty { WorldRadioCatalog.builtInChannels }
+                _isShowingCachedData.value = true
+                _stationsState.value = UiState.Success(
+                    RadioRepository.applyStreamQualityOrdering(cached, activeStreamQuality.value)
+                )
+                return@launch
+            }
+
             radioRepository.fetchStations(
                 query = query,
                 languageFilter = languageFilter,
                 streamQuality = activeStreamQuality.value
             )
                 .onSuccess { stations ->
+                    _isShowingCachedData.value = false
                     _stationsState.value = UiState.Success(stations)
+                    preferencesDataStore.cacheStationsForOffline(stations)
+                    probeVisibleStations(stations)
                     val restoreId = pendingRestoreStationId
                     if (restoreId != null) {
                         val match = stations.firstOrNull { it.id == restoreId }
@@ -306,10 +387,140 @@ class WorldRadioViewModel(
                     }
                 }
                 .onFailure { error ->
-                    _stationsState.value = UiState.Error(
-                        error.localizedMessage ?: "Failed to fetch live stations."
-                    )
+                    val cached = preferencesDataStore.observeCachedStations().first()
+                    if (cached.isNotEmpty()) {
+                        _isShowingCachedData.value = true
+                        _stationsState.value = UiState.Success(
+                            RadioRepository.applyStreamQualityOrdering(cached, activeStreamQuality.value)
+                        )
+                        _events.tryEmit("Discovery unreachable — showing cached stations")
+                    } else {
+                        _stationsState.value = UiState.Error(
+                            error.localizedMessage ?: "Failed to fetch live stations."
+                        )
+                    }
                 }
+        }
+    }
+
+    fun refreshStreamHealth() {
+        val current = (_stationsState.value as? UiState.Success)?.data ?: return
+        probeVisibleStations(current, forceRefresh = true)
+    }
+
+    private fun probeVisibleStations(stations: List<RadioStation>, forceRefresh: Boolean = false) {
+        healthProbeJob?.cancel()
+        healthProbeJob = viewModelScope.launch {
+            val snapshot = streamHealthChecker.probeStations(stations, forceRefresh = forceRefresh)
+            _stationHealthMap.value = snapshot
+        }
+    }
+
+    private fun handleStreamPlaybackFailure() {
+        val failed = playbackState.value.currentStation
+        val updatedHealth = _stationHealthMap.value.toMutableMap()
+        updatedHealth[failed.id] = StationHealthRecord(
+            stationId = failed.id,
+            status = StreamHealthStatus.OFFLINE
+        )
+        _stationHealthMap.value = updatedHealth
+
+        val candidates = (_stationsState.value as? UiState.Success)?.data
+            ?.ifEmpty { WorldRadioCatalog.builtInChannels }
+            ?: WorldRadioCatalog.builtInChannels
+        _fallbackSuggestion.value = StreamHealthChecker.pickFallbackStation(
+            failedStation = failed,
+            candidates = candidates,
+            healthMap = updatedHealth
+        )
+
+        if (!_isOnline.value || reconnectAttempts >= StreamHealthChecker.MAX_RECONNECT_ATTEMPTS) {
+            return
+        }
+        reconnectAttempts += 1
+        val delayMs = StreamHealthChecker.computeReconnectDelayMs(reconnectAttempts)
+        reconnectJob?.cancel()
+        reconnectJob = viewModelScope.launch {
+            _events.tryEmit("Stream interrupted — retrying in ${delayMs / 1000}s (attempt $reconnectAttempts)")
+            delay(delayMs)
+            if (_isOnline.value && !playbackState.value.isPlaying) {
+                playerController.selectAndPlay(failed)
+            }
+        }
+    }
+
+    fun switchToFallbackStation() {
+        val target = _fallbackSuggestion.value ?: return
+        _fallbackSuggestion.value = null
+        playStation(target)
+        _events.tryEmit("Switched to healthy backup: ${target.name}")
+    }
+
+    fun dismissFallbackSuggestion() {
+        _fallbackSuggestion.value = null
+    }
+
+    fun saveSubtitlePreferences(preferences: SubtitlePreferences) {
+        viewModelScope.launch {
+            preferencesDataStore.saveSubtitlePreferences(currentUserId, preferences)
+            _subtitleState.value = _subtitleState.value.copy(
+                preferences = preferences,
+                primaryLanguage = currentTargetLanguage(),
+                secondaryText = if (preferences.secondaryLanguage.isBlank()) "" else _subtitleState.value.secondaryText
+            )
+            if (preferences.enabled && preferences.secondaryLanguage.isNotBlank()) {
+                val source = _translationInput.value.trim()
+                if (source.isNotBlank()) {
+                    translateSecondarySubtitle(source, preferences.secondaryLanguage, playbackState.value.currentStation)
+                }
+            }
+        }
+    }
+
+    fun toggleSubtitleOverlay() {
+        val current = _subtitleState.value.preferences
+        saveSubtitlePreferences(current.copy(enabled = !current.enabled))
+    }
+
+    private fun translateSecondarySubtitle(
+        sourceText: String,
+        secondaryLanguage: String,
+        station: RadioStation
+    ) {
+        secondarySubtitleJob?.cancel()
+        secondarySubtitleJob = viewModelScope.launch {
+            aiRepository.translateStructured(sourceText, secondaryLanguage, station)
+                .onSuccess { res ->
+                    _subtitleState.value = _subtitleState.value.copy(secondaryText = res.translatedText)
+                }
+                .onFailure { err ->
+                    Log.w(TAG, "Secondary subtitle failed for $secondaryLanguage", err)
+                }
+        }
+    }
+
+    private fun syncWidgetSnapshot(subtitleLine: String) {
+        val playback = playbackState.value
+        val station = playback.currentStation
+        val health = _stationHealthMap.value[station.id]?.status ?: StreamHealthStatus.UNKNOWN
+        val label = when {
+            playback.isPlaying -> "ON AIR"
+            health == StreamHealthStatus.OFFLINE -> "OFFLINE"
+            !_isOnline.value -> "OFFLINE"
+            else -> "STANDBY"
+        }
+        viewModelScope.launch {
+            preferencesDataStore.saveWidgetSnapshot(
+                WidgetSnapshot(
+                    stationId = station.id,
+                    stationName = station.name,
+                    stationMeta = "${station.country} • ${station.language}",
+                    subtitleLine = subtitleLine,
+                    isPlaying = playback.isPlaying,
+                    healthLabel = label
+                )
+            )
+            onWidgetUpdated?.invoke()
         }
     }
 
@@ -406,17 +617,43 @@ class WorldRadioViewModel(
         translationJob?.cancel()
         translationJob = viewModelScope.launch {
             _translationUiState.value = TranslationUiState.Loading
+            _subtitleState.value = _subtitleState.value.copy(
+                primaryLanguage = targetLang,
+                isTranslating = true,
+                errorMessage = null
+            )
+            val secondaryLang = _subtitleState.value.preferences.secondaryLanguage
+            if (_subtitleState.value.preferences.enabled &&
+                secondaryLang.isNotBlank() &&
+                !secondaryLang.equals(targetLang, ignoreCase = true)
+            ) {
+                translateSecondarySubtitle(input, secondaryLang, station)
+            }
             try {
                 // Phase 1: stream quick preview for sub-2s TTFT
                 aiRepository.streamQuickTranslation(input, targetLang, station)
                     .collect { partial ->
                         _translationUiState.value = TranslationUiState.Streaming(partial)
+                        _subtitleState.value = _subtitleState.value.copy(
+                            primaryLanguage = targetLang,
+                            primaryText = partial,
+                            isTranslating = true,
+                            errorMessage = null
+                        )
                     }
 
                 // Phase 2: resolve structured result (detected language + cultural note + pronunciation)
                 aiRepository.translateStructured(input, targetLang, station)
                     .onSuccess { result ->
                         _translationUiState.value = TranslationUiState.Success(result)
+                        _subtitleState.value = _subtitleState.value.copy(
+                            primaryLanguage = result.targetLanguage,
+                            primaryText = result.translatedText,
+                            isTranslating = false,
+                            errorMessage = null
+                        )
+                        playerController.updateTranslatedMetadataSubtitle(result.translatedText)
+                        syncWidgetSnapshot(result.translatedText)
                     }
                     .onFailure { error ->
                         val fallbackText = (_translationUiState.value as? TranslationUiState.Streaming)?.partialText
@@ -431,9 +668,19 @@ class WorldRadioViewModel(
                                     pronunciationGuide = ""
                                 )
                             )
+                            _subtitleState.value = _subtitleState.value.copy(
+                                primaryText = fallbackText,
+                                isTranslating = false,
+                                errorMessage = null
+                            )
+                            playerController.updateTranslatedMetadataSubtitle(fallbackText)
+                            syncWidgetSnapshot(fallbackText)
                         } else {
-                            _translationUiState.value = TranslationUiState.Error(
-                                error.localizedMessage ?: "Translation failed."
+                            val msg = error.localizedMessage ?: "Translation failed."
+                            _translationUiState.value = TranslationUiState.Error(msg)
+                            _subtitleState.value = _subtitleState.value.copy(
+                                isTranslating = false,
+                                errorMessage = msg
                             )
                         }
                     }
@@ -441,8 +688,11 @@ class WorldRadioViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Real-time translation error", e)
-                _translationUiState.value = TranslationUiState.Error(
-                    e.localizedMessage ?: "Real-time translation failed."
+                val msg = e.localizedMessage ?: "Real-time translation failed."
+                _translationUiState.value = TranslationUiState.Error(msg)
+                _subtitleState.value = _subtitleState.value.copy(
+                    isTranslating = false,
+                    errorMessage = msg
                 )
             }
         }
@@ -687,6 +937,9 @@ class WorldRadioViewModel(
     override fun onCleared() {
         super.onCleared()
         cancelSleepTimer()
+        reconnectJob?.cancel()
+        healthProbeJob?.cancel()
+        secondarySubtitleJob?.cancel()
         playerController.release()
     }
 }

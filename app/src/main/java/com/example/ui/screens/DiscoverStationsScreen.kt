@@ -65,10 +65,15 @@ import com.example.R
 import com.example.data.model.FavoriteStation
 import com.example.data.model.RadioStation
 import com.example.data.model.StreamQuality
+import com.example.data.remote.StationHealthRecord
+import com.example.data.remote.StreamHealthStatus
 import com.example.media.PlaybackState
 import com.example.ui.components.FoldablePostureInfo
 import com.example.ui.components.SignalWaveformVisualizer
 import com.example.ui.state.UiState
+import com.example.ui.theme.AmberDial
+import com.example.ui.theme.CoralAlert
+import com.example.ui.theme.EmeraldLive
 
 @Composable
 fun DiscoverStationsScreen(
@@ -88,6 +93,8 @@ fun DiscoverStationsScreen(
     onOpenChatbox: () -> Unit,
     onRefresh: () -> Unit,
     activeStreamQuality: StreamQuality = StreamQuality.HIGH,
+    stationHealthMap: Map<String, StationHealthRecord> = emptyMap(),
+    isShowingCachedData: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var favoritesOnly by remember { mutableStateOf(false) }
@@ -120,6 +127,8 @@ fun DiscoverStationsScreen(
                 onToggleFavorite = onToggleFavorite,
                 onRefresh = onRefresh,
                 activeStreamQuality = activeStreamQuality,
+                stationHealthMap = stationHealthMap,
+                isShowingCachedData = isShowingCachedData,
                 showHero = false,
                 modifier = Modifier
                     .weight(1.15f)
@@ -156,6 +165,8 @@ fun DiscoverStationsScreen(
             onToggleFavorite = onToggleFavorite,
             onRefresh = onRefresh,
             activeStreamQuality = activeStreamQuality,
+            stationHealthMap = stationHealthMap,
+            isShowingCachedData = isShowingCachedData,
             showHero = !posture.isTabletop,
             modifier = modifier.fillMaxSize()
         )
@@ -180,6 +191,8 @@ private fun StationListPane(
     onToggleFavorite: (RadioStation, Boolean) -> Unit,
     onRefresh: () -> Unit,
     activeStreamQuality: StreamQuality,
+    stationHealthMap: Map<String, StationHealthRecord>,
+    isShowingCachedData: Boolean,
     showHero: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -236,6 +249,25 @@ private fun StationListPane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+
+        if (isShowingCachedData) {
+            item(key = "offline_banner") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offline_cached_banner")
+                ) {
+                    Text(
+                        text = "Offline mode — showing cached stations. Live audio & AI require connectivity.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
         }
@@ -417,6 +449,7 @@ private fun StationListPane(
                                 isSelected = playbackState.currentStation.id == station.id,
                                 isPlaying = playbackState.currentStation.id == station.id && playbackState.isPlaying,
                                 isFavorite = isFav,
+                                healthRecord = stationHealthMap[station.id],
                                 onPlay = { onPlayStation(station) },
                                 onToggleFavorite = { onToggleFavorite(station, isFav) }
                             )
@@ -434,6 +467,7 @@ private fun StationCard(
     isSelected: Boolean,
     isPlaying: Boolean,
     isFavorite: Boolean,
+    healthRecord: StationHealthRecord? = null,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
@@ -533,6 +567,29 @@ private fun StationCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (healthRecord != null && healthRecord.status != StreamHealthStatus.UNKNOWN) {
+                        val healthColor = when (healthRecord.status) {
+                            StreamHealthStatus.HEALTHY -> EmeraldLive
+                            StreamHealthStatus.SLOW -> AmberDial
+                            StreamHealthStatus.OFFLINE -> CoralAlert
+                            StreamHealthStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(healthColor)
+                        )
+                        Text(
+                            text = if (healthRecord.latencyMs != null && healthRecord.status != StreamHealthStatus.OFFLINE) {
+                                "${healthRecord.latencyMs}ms"
+                            } else {
+                                healthRecord.status.label
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = healthColor
+                        )
+                    }
                 }
             }
 

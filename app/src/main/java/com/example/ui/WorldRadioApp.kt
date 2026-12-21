@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.Translate
@@ -61,15 +63,20 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.data.local.ConnectivityMonitor
 import com.example.data.local.UserPreferencesDataStore
+import com.example.data.remote.StreamHealthChecker
 import com.example.data.repository.FirestoreRepository
 import com.example.data.repository.RadioRepository
 import com.example.data.repository.TranslationAiRepository
 import com.example.data.repository.authStateFlow
 import com.example.data.repository.signOutUser
 import com.example.media.RadioPlayerController
+import com.example.ui.components.FloatingSubtitleOverlayBar
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.PipSubtitleSurface
 import com.example.ui.components.SsfDocumentationDialog
+import com.example.ui.components.SubtitleSettingsDialog
 import com.example.ui.components.rememberFoldablePosture
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatboxScreen
@@ -78,6 +85,8 @@ import com.example.ui.screens.LiveTranslatorScreen
 import com.example.ui.screens.ProfileSettingsScreen
 import com.example.ui.state.UiState
 import com.example.ui.viewmodel.WorldRadioViewModel
+import com.example.widget.WorldRadioWidgetProvider
+import androidx.compose.material3.TextButton
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -97,7 +106,11 @@ enum class WorldRadioDestination(
 }
 
 @Composable
-fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
+fun AppNavigation(
+    auth: FirebaseAuth = Firebase.auth,
+    isInPipMode: Boolean = false,
+    onEnterPipSubtitleMode: () -> Unit = {}
+) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
@@ -108,7 +121,9 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
             AuthenticatedWorldRadioShell(
                 currentUserId = user.uid,
                 userDisplayName = user.displayName ?: "World Listener",
-                userEmail = user.email
+                userEmail = user.email,
+                isInPipMode = isInPipMode,
+                onEnterPipSubtitleMode = onEnterPipSubtitleMode
             )
         }
     }
@@ -119,7 +134,9 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
 private fun AuthenticatedWorldRadioShell(
     currentUserId: String,
     userDisplayName: String,
-    userEmail: String?
+    userEmail: String?,
+    isInPipMode: Boolean,
+    onEnterPipSubtitleMode: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -142,7 +159,10 @@ private fun AuthenticatedWorldRadioShell(
                     radioRepository = RadioRepository(),
                     aiRepository = TranslationAiRepository(),
                     preferencesDataStore = UserPreferencesDataStore(app),
-                    playerController = RadioPlayerController(app)
+                    playerController = RadioPlayerController(app),
+                    streamHealthChecker = StreamHealthChecker(),
+                    connectivityMonitor = ConnectivityMonitor(app),
+                    onWidgetUpdated = { WorldRadioWidgetProvider.refreshAllWidgets(app) }
                 )
             }
         }
@@ -167,11 +187,16 @@ private fun AuthenticatedWorldRadioShell(
     val sleepTimerRemainingSeconds by viewModel.sleepTimerRemainingSeconds.collectAsStateWithLifecycle()
     val selectedChatChannel by viewModel.selectedChatChannel.collectAsStateWithLifecycle()
     val effectiveChatChannel by viewModel.effectiveChatChannel.collectAsStateWithLifecycle()
+    val stationHealthMap by viewModel.stationHealthMap.collectAsStateWithLifecycle()
+    val isShowingCachedData by viewModel.isShowingCachedData.collectAsStateWithLifecycle()
+    val fallbackSuggestion by viewModel.fallbackSuggestion.collectAsStateWithLifecycle()
+    val subtitleState by viewModel.subtitleState.collectAsStateWithLifecycle()
 
     val posture = rememberFoldablePosture()
     val navController = rememberNavController()
     var currentDestination by rememberSaveable { mutableStateOf(WorldRadioDestination.DISCOVER) }
     var showSsfDialog by remember { mutableStateOf(false) }
+    var showSubtitleSettings by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
@@ -180,8 +205,26 @@ private fun AuthenticatedWorldRadioShell(
         }
     }
 
+    if (isInPipMode) {
+        PipSubtitleSurface(
+            stationName = playbackState.currentStation.name,
+            isPlaying = playbackState.isPlaying,
+            subtitleState = subtitleState
+        )
+        return
+    }
+
     if (showSsfDialog) {
         SsfDocumentationDialog(onDismiss = { showSsfDialog = false })
+    }
+
+    if (showSubtitleSettings) {
+        SubtitleSettingsDialog(
+            currentPrefs = subtitleState.preferences,
+            primaryLanguage = subtitleState.primaryLanguage,
+            onSave = viewModel::saveSubtitlePreferences,
+            onDismiss = { showSubtitleSettings = false }
+        )
     }
 
     val navigateTo: (WorldRadioDestination) -> Unit = { dest ->
@@ -250,6 +293,26 @@ private fun AuthenticatedWorldRadioShell(
                     },
                     actions = {
                         IconButton(
+                            onClick = viewModel::toggleSubtitleOverlay,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("topbar_subtitle_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (subtitleState.preferences.enabled) {
+                                    Icons.Filled.ClosedCaption
+                                } else {
+                                    Icons.Outlined.ClosedCaption
+                                },
+                                contentDescription = "Toggle live subtitle overlay",
+                                tint = if (subtitleState.preferences.enabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        IconButton(
                             onClick = { showSsfDialog = true },
                             modifier = Modifier
                                 .size(48.dp)
@@ -293,8 +356,13 @@ private fun AuthenticatedWorldRadioShell(
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onOpenTranslator = { navigateTo(WorldRadioDestination.TRANSLATE) },
                                 onOpenChatbox = { navigateTo(WorldRadioDestination.CHATBOX) },
-                                onRefresh = { viewModel.loadStations() },
-                                activeStreamQuality = activeStreamQuality
+                                onRefresh = {
+                                    viewModel.loadStations()
+                                    viewModel.refreshStreamHealth()
+                                },
+                                activeStreamQuality = activeStreamQuality,
+                                stationHealthMap = stationHealthMap,
+                                isShowingCachedData = isShowingCachedData
                             )
                         }
                         composable(WorldRadioDestination.TRANSLATE.route) {
@@ -366,6 +434,47 @@ private fun AuthenticatedWorldRadioShell(
                         }
                     }
                 }
+
+                fallbackSuggestion?.let { backup ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .testTag("fallback_station_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Stream dropped. Backup: ${backup.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = viewModel::switchToFallbackStation) {
+                                Text("Switch")
+                            }
+                            TextButton(onClick = viewModel::dismissFallbackSuggestion) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+
+                FloatingSubtitleOverlayBar(
+                    subtitleState = subtitleState,
+                    stationName = playbackState.currentStation.name,
+                    isPlaying = playbackState.isPlaying,
+                    onOpenSettings = { showSubtitleSettings = true },
+                    onEnterPip = onEnterPipSubtitleMode,
+                    onDismiss = viewModel::toggleSubtitleOverlay,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
 
                 if (currentDestination != WorldRadioDestination.TRANSLATE && !posture.isTabletop) {
                     MiniPlayerBar(

@@ -927,7 +927,7 @@ private fun TranslationOutputCard(
                     color = MaterialTheme.colorScheme.secondary
                 )
                 Text(
-                    text = "Gemini 3.8 Flash",
+                    text = "Gemini 4 Hydrogen",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

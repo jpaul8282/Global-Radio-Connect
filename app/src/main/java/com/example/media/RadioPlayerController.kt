@@ -176,6 +176,20 @@ class RadioPlayerController(context: Context) {
         _playbackState.update { it.copy(volume = clamped) }
     }
 
+    fun updateTranslatedMetadataSubtitle(headline: String) {
+        val clean = headline.trim().take(120)
+        if (clean.isBlank()) return
+        val controller = mediaController ?: return
+        val current = controller.currentMediaItem ?: return
+        val updatedMetadata = current.mediaMetadata.buildUpon()
+            .setSubtitle(clean)
+            .build()
+        val updatedItem = current.buildUpon()
+            .setMediaMetadata(updatedMetadata)
+            .build()
+        controller.replaceMediaItem(controller.currentMediaItemIndex, updatedItem)
+    }
+
     fun clearError() {
         _playbackState.update { it.copy(errorMessage = null) }
     }
