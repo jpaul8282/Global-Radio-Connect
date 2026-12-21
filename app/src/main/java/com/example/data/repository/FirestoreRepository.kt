@@ -371,6 +371,32 @@ class FirestoreRepository(
         }
     }
 
+    suspend fun updateChannelMessage(
+        rawChannelId: String,
+        messageId: String,
+        newText: String
+    ): Result<Unit> {
+        val channelId = UrlValidator.sanitizeId(rawChannelId)
+        val docPath = "channels/$channelId/messages/$messageId"
+        return try {
+            requireUserId()
+            require(messageId.isNotBlank()) { "Message ID cannot be blank." }
+            val cleanText = newText.trim().take(1000)
+            require(cleanText.isNotBlank()) { "Message cannot be empty." }
+            // Matches firestore.rules affectedKeys().hasOnly(['text', 'translatedText', 'targetLanguage'])
+            db.collection("channels").document(channelId)
+                .collection("messages").document(messageId)
+                .update(mapOf("text" to cleanText))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteChannelMessage(rawChannelId: String, messageId: String): Result<Unit> {
         val channelId = UrlValidator.sanitizeId(rawChannelId)
         val docPath = "channels/$channelId/messages/$messageId"

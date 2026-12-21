@@ -292,9 +292,9 @@ object WorldRadioCatalog {
     val ssfBadges: List<SsfSecurityBadge> = listOf(
         SsfSecurityBadge(
             id = "tls_enforced",
-            title = "TLS 1.3 Transport Hardened",
+            title = "MODERN_TLS Transport Hardened",
             status = "VERIFIED",
-            summary = "network_security_config.xml blocks cleartext HTTP globally; stream validator filters out non-HTTPS and private/loopback SSRF endpoints.",
+            summary = "network_security_config.xml blocks cleartext HTTP globally, OkHttp enforces MODERN_TLS with configurable SPKI pinning, and UrlValidator blocks SSRF hosts.",
             category = "Transport"
         ),
         SsfSecurityBadge(
@@ -308,14 +308,14 @@ object WorldRadioCatalog {
             id = "zero_trust_rules",
             title = "Zero-Trust Firestore Rules",
             status = "TESTED",
-            summary = "Emulator-verified schema validation, strict owner PII isolation on /users, immutable timestamps, and channel-scoped chat queries.",
+            summary = "Emulator-verified schema validation, strict owner PII isolation on /users, immutable timestamps, owner-only edits, and channel-scoped chat queries.",
             category = "Backend"
         ),
         SsfSecurityBadge(
             id = "r8_proguard",
-            title = "R8 / ProGuard Hardening",
-            status = "CONFIGURED",
-            summary = "Release builds strip verbose/debug android.util.Log calls while preserving @Keep Firestore models, Moshi adapters, Media3, and Credential Manager.",
+            title = "R8 Minification & Release Gate",
+            status = "ENABLED",
+            summary = "Release builds enable R8 + resource shrinking, fail (ERROR) on missing Google Services config, require signing env vars, and strip debug Log calls.",
             category = "Binary"
         ),
         SsfSecurityBadge(

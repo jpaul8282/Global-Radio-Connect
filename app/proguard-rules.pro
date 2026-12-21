@@ -42,6 +42,7 @@
 -keepclassmembers,allowshrinking,allowobfuscation interface * {
     @retrofit2.http.* <methods>;
 }
+-keep interface com.example.data.remote.RadioBrowserApi { *; }
 -keepclassmembers class * {
     @com.squareup.moshi.Json <fields>;
     @com.squareup.moshi.Json <methods>;
@@ -50,6 +51,9 @@
 -keep class * extends com.squareup.moshi.JsonAdapter {
     public <init>(...);
 }
+
+# --- Security & App Check Helpers ---
+-keep class com.example.security.** { *; }
 
 # --- OkHttp & Kotlin Coroutines ---
 -dontwarn okhttp3.**
@@ -61,3 +65,4 @@
 -keep class androidx.media3.exoplayer.** { *; }
 -keep class androidx.media3.session.** { *; }
 -dontwarn androidx.media3.**
+

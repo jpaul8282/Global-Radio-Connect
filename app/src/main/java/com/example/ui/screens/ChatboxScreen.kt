@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,9 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +60,7 @@ import com.example.R
 import com.example.data.model.ChannelMessage
 import com.example.data.model.ChatMessageType
 import com.example.data.model.RadioStation
+import com.example.data.model.WorldRadioCatalog
 import com.example.ui.components.FoldablePostureInfo
 import com.example.ui.components.UserAvatarBadge
 import com.example.ui.state.AiHostUiState
@@ -75,9 +82,17 @@ fun ChatboxScreen(
     onDeleteChatMessage: (String) -> Unit,
     onTranslateMessage: (ChannelMessage) -> Unit,
     onAskAiHost: (String) -> Unit,
+    tunedStation: RadioStation = currentStation,
+    favoriteStations: List<RadioStation> = emptyList(),
+    isFollowingTuner: Boolean = true,
+    onSelectChatChannel: (RadioStation?) -> Unit = {},
+    onEditChatMessage: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var selectedMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Listener Chat, 1 = AI Radio Host
+    val availableChannels = remember(favoriteStations) {
+        (favoriteStations + WorldRadioCatalog.builtInChannels).distinctBy { it.id }
+    }
 
     if (posture.isBookPosture || posture.isExpanded) {
         // Unfolded / Book Posture: show Listener Chatroom and AI Radio Host side-by-side!
@@ -90,11 +105,16 @@ fun ChatboxScreen(
             ListenerChatPane(
                 currentUserId = currentUserId,
                 currentStation = currentStation,
+                tunedStation = tunedStation,
+                availableChannels = availableChannels,
+                isFollowingTuner = isFollowingTuner,
                 messagesState = messagesState,
                 messageTranslations = messageTranslations,
                 translatingMessageIds = translatingMessageIds,
                 customAvatarPath = customAvatarPath,
+                onSelectChannel = onSelectChatChannel,
                 onSendMessage = onSendChatMessage,
+                onEditMessage = onEditChatMessage,
                 onDeleteMessage = onDeleteChatMessage,
                 onTranslateMessage = onTranslateMessage,
                 modifier = Modifier
@@ -142,11 +162,16 @@ fun ChatboxScreen(
                 ListenerChatPane(
                     currentUserId = currentUserId,
                     currentStation = currentStation,
+                    tunedStation = tunedStation,
+                    availableChannels = availableChannels,
+                    isFollowingTuner = isFollowingTuner,
                     messagesState = messagesState,
                     messageTranslations = messageTranslations,
                     translatingMessageIds = translatingMessageIds,
                     customAvatarPath = customAvatarPath,
+                    onSelectChannel = onSelectChatChannel,
                     onSendMessage = onSendChatMessage,
+                    onEditMessage = onEditChatMessage,
                     onDeleteMessage = onDeleteChatMessage,
                     onTranslateMessage = onTranslateMessage,
                     modifier = Modifier.weight(1f)
@@ -168,16 +193,61 @@ fun ChatboxScreen(
 private fun ListenerChatPane(
     currentUserId: String,
     currentStation: RadioStation,
+    tunedStation: RadioStation,
+    availableChannels: List<RadioStation>,
+    isFollowingTuner: Boolean,
     messagesState: UiState<List<ChannelMessage>>,
     messageTranslations: Map<String, String>,
     translatingMessageIds: Set<String>,
     customAvatarPath: String?,
+    onSelectChannel: (RadioStation?) -> Unit,
     onSendMessage: (String) -> Unit,
+    onEditMessage: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
     onTranslateMessage: (ChannelMessage) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var draft by remember { mutableStateOf("") }
+    var editingMessage by remember { mutableStateOf<ChannelMessage?>(null) }
+    var editDraft by remember { mutableStateOf("") }
+
+    editingMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { editingMessage = null },
+            title = { Text("Edit Message") },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { if (it.length <= 1000) editDraft = it },
+                    label = { Text("Message text") },
+                    supportingText = { Text("${editDraft.length}/1000") },
+                    minLines = 2,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_chat_message_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEditMessage(msg.id, editDraft)
+                        editingMessage = null
+                    },
+                    enabled = editDraft.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_edit_chat_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMessage = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Surface(
@@ -202,7 +272,11 @@ private fun ListenerChatPane(
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        text = "${currentStation.country} • Tap Translate on any message",
+                        text = if (isFollowingTuner) {
+                            "${currentStation.country} • Following active tuner"
+                        } else {
+                            "${currentStation.country} • Browsing channel room"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -210,7 +284,38 @@ private fun ListenerChatPane(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            item(key = "follow_tuner") {
+                FilterChip(
+                    selected = isFollowingTuner,
+                    onClick = { onSelectChannel(null) },
+                    label = { Text("Tuner: ${tunedStation.name}") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Radio,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("chat_channel_follow_tuner")
+                )
+            }
+            items(availableChannels.filter { it.id != tunedStation.id }, key = { it.id }) { station ->
+                FilterChip(
+                    selected = !isFollowingTuner && currentStation.id == station.id,
+                    onClick = { onSelectChannel(station) },
+                    label = { Text(station.name) },
+                    modifier = Modifier.testTag("chat_channel_${station.id}")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (messagesState) {
@@ -269,6 +374,10 @@ private fun ListenerChatPane(
                                     isTranslating = translatingMessageIds.contains(msg.id),
                                     customAvatarPath = if (msg.authorId == currentUserId) customAvatarPath else null,
                                     onTranslate = { onTranslateMessage(msg) },
+                                    onEdit = {
+                                        editingMessage = msg
+                                        editDraft = msg.text
+                                    },
                                     onDelete = { onDeleteMessage(msg.id) }
                                 )
                             }
@@ -334,6 +443,7 @@ private fun ChatMessageCard(
     isTranslating: Boolean,
     customAvatarPath: String?,
     onTranslate: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     Surface(
@@ -369,13 +479,33 @@ private fun ChatMessageCard(
                     }
                 }
                 if (isOwnMessage) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "Delete message",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onEdit,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("edit_message_button_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit message",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_message_button_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Delete message",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

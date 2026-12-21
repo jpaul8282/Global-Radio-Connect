@@ -27,6 +27,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -35,7 +36,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -92,11 +95,29 @@ class WorldRadioViewModel(
     private val _translatingMessageIds = MutableStateFlow<Set<String>>(emptySet())
     val translatingMessageIds: StateFlow<Set<String>> = _translatingMessageIds.asStateFlow()
 
+    private val _selectedChatChannel = MutableStateFlow<RadioStation?>(null)
+    val selectedChatChannel: StateFlow<RadioStation?> = _selectedChatChannel.asStateFlow()
+
+    val effectiveChatChannel: StateFlow<RadioStation> =
+        combine(_selectedChatChannel, playbackState) { overrideStation, playback ->
+            overrideStation ?: playback.currentStation
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = playbackState.value.currentStation
+        )
+
+    private val _sleepTimerRemainingSeconds = MutableStateFlow<Int?>(null)
+    val sleepTimerRemainingSeconds: StateFlow<Int?> = _sleepTimerRemainingSeconds.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private var translationJob: Job? = null
     private var aiHostJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var lastAutoTranslatedKey: Pair<String, String>? = null
+    private var pendingRestoreStationId: String? = null
 
     val userProfileState: StateFlow<UiState<UserProfile?>> =
         firestoreRepository.observeUserProfile(currentUserId)
@@ -161,8 +182,8 @@ class WorldRadioViewModel(
             )
 
     val activeChannelMessagesState: StateFlow<UiState<List<ChannelMessage>>> =
-        playbackState
-            .map { UrlValidator.sanitizeId(it.currentStation.id) }
+        effectiveChatChannel
+            .map { UrlValidator.sanitizeId(it.id) }
             .distinctUntilChanged()
             .flatMapLatest { channelId ->
                 firestoreRepository.observeChannelMessages(channelId)
@@ -183,6 +204,19 @@ class WorldRadioViewModel(
                 initialValue = UiState.Loading
             )
 
+    val activeStreamQuality: StateFlow<StreamQuality> =
+        userProfileState
+            .map { state ->
+                val raw = (state as? UiState.Success)?.data?.streamQuality
+                StreamQuality.fromWire(raw)
+            }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = StreamQuality.HIGH
+            )
+
     init {
         playerController.connect()
         viewModelScope.launch {
@@ -192,7 +226,60 @@ class WorldRadioViewModel(
                 defaultEmail = userEmail
             )
         }
+        viewModelScope.launch {
+            restoreLastTunedStation()
+        }
+        viewModelScope.launch {
+            observeIcyMetadataForAutoTranslate()
+        }
+        viewModelScope.launch {
+            activeStreamQuality.collect { quality ->
+                val current = _stationsState.value
+                if (current is UiState.Success) {
+                    _stationsState.value = UiState.Success(
+                        RadioRepository.applyStreamQualityOrdering(current.data, quality)
+                    )
+                }
+            }
+        }
         loadStations()
+    }
+
+    private suspend fun restoreLastTunedStation() {
+        val lastId = try {
+            preferencesDataStore.observeLastStationId(currentUserId).first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not read last station preference", e)
+            null
+        } ?: return
+
+        val builtInMatch = WorldRadioCatalog.builtInChannels.firstOrNull { it.id == lastId }
+        if (builtInMatch != null) {
+            playerController.selectWithoutPlaying(builtInMatch)
+            _translationInput.value = builtInMatch.sampleBroadcastLine
+            pendingRestoreStationId = null
+        } else {
+            pendingRestoreStationId = lastId
+        }
+    }
+
+    private suspend fun observeIcyMetadataForAutoTranslate() {
+        playbackState
+            .map { it.currentStation.id to it.liveIcyMetadata?.trim().orEmpty() }
+            .distinctUntilChanged()
+            .collect { (stationId, metadata) ->
+                if (metadata.isBlank()) return@collect
+                val key = stationId to metadata
+                if (key == lastAutoTranslatedKey) return@collect
+                val profile = (userProfileState.value as? UiState.Success)?.data
+                val shouldAutoTranslate = profile?.autoTranslate ?: true
+                if (!shouldAutoTranslate) return@collect
+                lastAutoTranslatedKey = key
+                translateCurrentInput(overrideText = metadata)
+                _events.tryEmit("Auto-translated live broadcast metadata")
+            }
     }
 
     fun loadStations(
@@ -201,9 +288,22 @@ class WorldRadioViewModel(
     ) {
         viewModelScope.launch {
             _stationsState.value = UiState.Loading
-            radioRepository.fetchStations(query, languageFilter)
+            radioRepository.fetchStations(
+                query = query,
+                languageFilter = languageFilter,
+                streamQuality = activeStreamQuality.value
+            )
                 .onSuccess { stations ->
                     _stationsState.value = UiState.Success(stations)
+                    val restoreId = pendingRestoreStationId
+                    if (restoreId != null) {
+                        val match = stations.firstOrNull { it.id == restoreId }
+                        if (match != null && !playbackState.value.isPlaying) {
+                            playerController.selectWithoutPlaying(match)
+                            _translationInput.value = match.sampleBroadcastLine
+                        }
+                        pendingRestoreStationId = null
+                    }
                 }
                 .onFailure { error ->
                     _stationsState.value = UiState.Error(
@@ -228,6 +328,7 @@ class WorldRadioViewModel(
     }
 
     fun playStation(station: RadioStation) {
+        pendingRestoreStationId = null
         playerController.selectAndPlay(station)
         _translationInput.value = station.sampleBroadcastLine
         viewModelScope.launch {
@@ -240,7 +341,40 @@ class WorldRadioViewModel(
     }
 
     fun stopPlayback() {
+        cancelSleepTimer()
         playerController.stopPlayback()
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        cancelSleepTimer()
+        if (minutes == null || minutes <= 0) {
+            _events.tryEmit("Sleep timer turned off")
+            return
+        }
+        val totalSeconds = minutes * 60
+        _sleepTimerRemainingSeconds.value = totalSeconds
+        _events.tryEmit("Sleep timer set for $minutes min")
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalSeconds
+            while (remaining > 0) {
+                delay(1000L)
+                remaining -= 1
+                _sleepTimerRemainingSeconds.value = remaining
+            }
+            _sleepTimerRemainingSeconds.value = null
+            playerController.stopPlayback()
+            _events.tryEmit("Sleep timer ended — radio paused")
+        }
+    }
+
+    private fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingSeconds.value = null
+    }
+
+    fun selectChatChannel(station: RadioStation?) {
+        _selectedChatChannel.value = station
     }
 
     fun setVolume(volume: Float) {
@@ -359,7 +493,7 @@ class WorldRadioViewModel(
         val clean = text.trim()
         if (clean.isBlank()) return
         viewModelScope.launch {
-            val station = playbackState.value.currentStation
+            val station = effectiveChatChannel.value
             val profile = (userProfileState.value as? UiState.Success)?.data
             firestoreRepository.sendChannelMessage(
                 rawChannelId = station.id,
@@ -374,9 +508,25 @@ class WorldRadioViewModel(
         }
     }
 
+    fun editChatMessage(messageId: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.isBlank()) {
+            _events.tryEmit("Message cannot be empty")
+            return
+        }
+        viewModelScope.launch {
+            val station = effectiveChatChannel.value
+            firestoreRepository.updateChannelMessage(station.id, messageId, clean)
+                .onSuccess { _events.tryEmit("Message updated") }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Failed to edit message")
+                }
+        }
+    }
+
     fun deleteChatMessage(messageId: String) {
         viewModelScope.launch {
-            val station = playbackState.value.currentStation
+            val station = effectiveChatChannel.value
             firestoreRepository.deleteChannelMessage(station.id, messageId)
                 .onFailure { err ->
                     _events.tryEmit(err.localizedMessage ?: "Failed to delete message")
@@ -392,7 +542,7 @@ class WorldRadioViewModel(
             aiRepository.translateStructured(
                 text = message.text,
                 targetLanguage = targetLang,
-                station = playbackState.value.currentStation
+                station = effectiveChatChannel.value
             ).onSuccess { res ->
                 _messageTranslations.value = _messageTranslations.value + (message.id to "${res.translatedText} ($targetLang)")
             }.onFailure { err ->
@@ -536,6 +686,7 @@ class WorldRadioViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cancelSleepTimer()
         playerController.release()
     }
 }

@@ -43,7 +43,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -78,7 +79,40 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
+
+gradle.taskGraph.whenReady {
+  val releasePackagingTasks = setOf(
+    "assembleRelease",
+    "bundleRelease",
+    "packageRelease",
+    "signReleaseBundle"
+  )
+  val isReleaseBuildRequested = allTasks.any { task ->
+    task.project.path == project.path && task.name in releasePackagingTasks
+  }
+  if (isReleaseBuildRequested) {
+    val keystorePath = System.getenv("KEYSTORE_PATH")
+    val storePassword = System.getenv("STORE_PASSWORD")
+    val keyPassword = System.getenv("KEY_PASSWORD")
+    val missing = mutableListOf<String>()
+    if (keystorePath.isNullOrBlank() || !file(keystorePath).isFile) {
+      missing.add("KEYSTORE_PATH (must point to an existing keystore file)")
+    }
+    if (storePassword.isNullOrBlank()) {
+      missing.add("STORE_PASSWORD")
+    }
+    if (keyPassword.isNullOrBlank()) {
+      missing.add("KEY_PASSWORD")
+    }
+    if (missing.isNotEmpty()) {
+      throw GradleException(
+        "Release build aborted — missing required signing credentials: ${missing.joinToString(", ")}. " +
+          "Set these environment variables (e.g., via CI secrets or Play Console signing)."
+      )
+    }
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

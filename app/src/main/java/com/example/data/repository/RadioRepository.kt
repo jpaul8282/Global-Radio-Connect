@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.util.Log
 import com.example.data.model.RadioStation
+import com.example.data.model.StreamQuality
 import com.example.data.model.WorldRadioCatalog
 import com.example.data.remote.RadioApiFactory
 import kotlinx.coroutines.CancellationException
@@ -13,7 +14,8 @@ private const val TAG = "RadioRepository"
 class RadioRepository {
     suspend fun fetchStations(
         query: String = "",
-        languageFilter: String = ""
+        languageFilter: String = "",
+        streamQuality: StreamQuality = StreamQuality.HIGH
     ): Result<List<RadioStation>> = withContext(Dispatchers.IO) {
         val builtIns = filterBuiltInChannels(query, languageFilter)
         var lastError: Exception? = null
@@ -45,7 +47,7 @@ class RadioRepository {
                     .distinctBy { it.streamUrl }
                 val merged = (builtIns + liveStations)
                     .distinctBy { it.streamUrl }
-                return@withContext Result.success(merged)
+                return@withContext Result.success(applyStreamQualityOrdering(merged, streamQuality))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -56,7 +58,7 @@ class RadioRepository {
 
         // Built-in HTTPS channels remain immediately playable even when discovery mirrors fail
         if (builtIns.isNotEmpty()) {
-            Result.success(builtIns)
+            Result.success(applyStreamQualityOrdering(builtIns, streamQuality))
         } else {
             Result.failure(lastError ?: IllegalStateException("No matching stations available."))
         }
@@ -74,6 +76,35 @@ class RadioRepository {
             val matchesLang = lang.isBlank() ||
                 station.language.lowercase().contains(lang)
             matchesQuery && matchesLang
+        }
+    }
+
+    companion object {
+        /**
+         * Orders stations according to the listener's [StreamQuality] preference while keeping
+         * all HTTPS-verified stations accessible.
+         *
+         * - [StreamQuality.HIGH]: prefers 128–320 kbps AAC/MP3 streams first (higher bitrate wins).
+         * - [StreamQuality.LOW_DATA]: prefers lower positive bitrates (<= 96 kbps first, then ascending).
+         */
+        fun applyStreamQualityOrdering(
+            stations: List<RadioStation>,
+            quality: StreamQuality
+        ): List<RadioStation> {
+            return when (quality) {
+                StreamQuality.HIGH -> stations.sortedWith(
+                    compareByDescending<RadioStation> { it.bitrate in 128..320 }
+                        .thenByDescending { it.codec.contains("AAC", ignoreCase = true) }
+                        .thenByDescending { it.bitrate }
+                        .thenByDescending { it.isBuiltIn }
+                )
+                StreamQuality.LOW_DATA -> stations.sortedWith(
+                    compareByDescending<RadioStation> { it.bitrate in 1..96 }
+                        .thenBy { if (it.bitrate > 0) it.bitrate else Int.MAX_VALUE }
+                        .thenByDescending { it.codec.contains("AAC", ignoreCase = true) }
+                        .thenByDescending { it.isBuiltIn }
+                )
+            }
         }
     }
 }

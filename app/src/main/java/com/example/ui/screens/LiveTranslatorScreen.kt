@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -33,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -43,7 +45,9 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,11 +107,16 @@ fun LiveTranslatorScreen(
     onSaveTranslation: (TranslationResult) -> Unit,
     onShareToChatbox: (TranslationResult) -> Unit,
     onDeleteSavedTranslation: (String) -> Unit,
+    sleepTimerRemainingSeconds: Int? = null,
+    onSetSleepTimer: (Int?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var isListeningMic by remember { mutableStateOf(false) }
     var micStatusNote by remember { mutableStateOf<String?>(null) }
+    var askedNotificationPermission by remember { mutableStateOf(false) }
+    var historySearchQuery by remember { mutableStateOf("") }
+    var historyLanguageFilter by remember { mutableStateOf("") }
 
     // Text-to-Speech engine for speaking translated broadcast aloud
     var ttsReady by remember { mutableStateOf(false) }
@@ -214,7 +223,46 @@ fun LiveTranslatorScreen(
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Playback proceeds regardless of notification permission decision */ }
+
+    val handlePlayPauseTap: () -> Unit = {
+        val startingPlayback = !playbackState.isPlaying
+        if (startingPlayback && !askedNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            askedNotificationPermission = true
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        onTogglePlayPause()
+    }
+
     val savedList = (savedTranslationsState as? UiState.Success)?.data.orEmpty()
+    val historyLanguages = remember(savedList) {
+        savedList
+            .flatMap { listOf(it.targetLanguage.trim(), it.sourceLanguage.trim()) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+    val filteredSavedList = remember(savedList, historySearchQuery, historyLanguageFilter) {
+        val q = historySearchQuery.trim().lowercase()
+        savedList.filter { item ->
+            val matchesQuery = q.isBlank() ||
+                item.translatedText.lowercase().contains(q) ||
+                item.originalText.lowercase().contains(q) ||
+                item.stationName.lowercase().contains(q)
+            val matchesLang = historyLanguageFilter.isBlank() ||
+                item.targetLanguage.equals(historyLanguageFilter, ignoreCase = true) ||
+                item.sourceLanguage.equals(historyLanguageFilter, ignoreCase = true)
+            matchesQuery && matchesLang
+        }
+    }
 
     when {
         // Foldable Tabletop Posture: Top half = Visual Tuner + Live Translation Result; Bottom half = Controls + Input Dock
@@ -255,7 +303,9 @@ fun LiveTranslatorScreen(
                 ) {
                     PlaybackTransportPanel(
                         playbackState = playbackState,
-                        onTogglePlayPause = onTogglePlayPause,
+                        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                        onSetSleepTimer = onSetSleepTimer,
+                        onTogglePlayPause = handlePlayPauseTap,
                         onStop = onStopPlayback,
                         onVolumeChange = onVolumeChange
                     )
@@ -296,7 +346,9 @@ fun LiveTranslatorScreen(
                     )
                     PlaybackTransportPanel(
                         playbackState = playbackState,
-                        onTogglePlayPause = onTogglePlayPause,
+                        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                        onSetSleepTimer = onSetSleepTimer,
+                        onTogglePlayPause = handlePlayPauseTap,
                         onStop = onStopPlayback,
                         onVolumeChange = onVolumeChange
                     )
@@ -329,9 +381,20 @@ fun LiveTranslatorScreen(
                     }
                     item(key = "history_header") {
                         Text(
-                            text = "Saved Translation Log (${savedList.size})",
+                            text = "Saved Translation Log (${filteredSavedList.size}/${savedList.size})",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                    item(key = "history_filters") {
+                        SavedHistoryFilterBar(
+                            query = historySearchQuery,
+                            selectedLanguage = historyLanguageFilter,
+                            availableLanguages = historyLanguages,
+                            onQueryChange = { historySearchQuery = it },
+                            onSelectLanguage = { lang ->
+                                historyLanguageFilter = if (historyLanguageFilter == lang) "" else lang
+                            }
                         )
                     }
                     if (savedList.isEmpty()) {
@@ -342,8 +405,16 @@ fun LiveTranslatorScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    } else if (filteredSavedList.isEmpty()) {
+                        item(key = "history_no_match") {
+                            Text(
+                                text = "No saved translations match your search or language filter.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     } else {
-                        items(savedList, key = { it.id }) { saved ->
+                        items(filteredSavedList, key = { it.id }) { saved ->
                             SavedTranslationCard(
                                 item = saved,
                                 onDelete = { onDeleteSavedTranslation(saved.id) }
@@ -372,7 +443,9 @@ fun LiveTranslatorScreen(
                 item(key = "transport") {
                     PlaybackTransportPanel(
                         playbackState = playbackState,
-                        onTogglePlayPause = onTogglePlayPause,
+                        sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                        onSetSleepTimer = onSetSleepTimer,
+                        onTogglePlayPause = handlePlayPauseTap,
                         onStop = onStopPlayback,
                         onVolumeChange = onVolumeChange
                     )
@@ -397,15 +470,44 @@ fun LiveTranslatorScreen(
                         onSpeak = speakTranslation
                     )
                 }
-                if (savedList.isNotEmpty()) {
-                    item(key = "saved_header") {
+                item(key = "saved_header") {
+                    Text(
+                        text = "Saved Translation Log (${filteredSavedList.size}/${savedList.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                item(key = "saved_filters") {
+                    SavedHistoryFilterBar(
+                        query = historySearchQuery,
+                        selectedLanguage = historyLanguageFilter,
+                        availableLanguages = historyLanguages,
+                        onQueryChange = { historySearchQuery = it },
+                        onSelectLanguage = { lang ->
+                            historyLanguageFilter = if (historyLanguageFilter == lang) "" else lang
+                        }
+                    )
+                }
+                if (savedList.isEmpty()) {
+                    item(key = "saved_empty") {
                         Text(
-                            text = "Recent Saved Translations (${savedList.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(top = 4.dp)
+                            text = "Translations you save appear here across all your devices.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
                         )
                     }
-                    items(savedList.take(10), key = { it.id }) { saved ->
+                } else if (filteredSavedList.isEmpty()) {
+                    item(key = "saved_no_match") {
+                        Text(
+                            text = "No saved translations match your search or language filter.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                } else {
+                    items(filteredSavedList, key = { it.id }) { saved ->
                         SavedTranslationCard(
                             item = saved,
                             onDelete = { onDeleteSavedTranslation(saved.id) }
@@ -568,6 +670,8 @@ private fun TunerDisplayCard(
 @Composable
 private fun PlaybackTransportPanel(
     playbackState: PlaybackState,
+    sleepTimerRemainingSeconds: Int?,
+    onSetSleepTimer: (Int?) -> Unit,
     onTogglePlayPause: () -> Unit,
     onStop: () -> Unit,
     onVolumeChange: (Float) -> Unit
@@ -631,8 +735,74 @@ private fun PlaybackTransportPanel(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Timer,
+                        contentDescription = "Sleep timer",
+                        tint = if (sleepTimerRemainingSeconds != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (sleepTimerRemainingSeconds != null) {
+                            "SLEEP IN ${formatTimerCountdown(sleepTimerRemainingSeconds)}"
+                        } else {
+                            "SLEEP TIMER"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (sleepTimerRemainingSeconds != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("sleep_timer_status")
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "sleep_off") {
+                    FilterChip(
+                        selected = sleepTimerRemainingSeconds == null,
+                        onClick = { onSetSleepTimer(null) },
+                        label = { Text("Off") },
+                        modifier = Modifier.testTag("sleep_timer_chip_off")
+                    )
+                }
+                items(listOf(15, 30, 60), key = { it }) { minutes ->
+                    val isApproxSelected = sleepTimerRemainingSeconds != null &&
+                        sleepTimerRemainingSeconds > (minutes - 15) * 60 &&
+                        sleepTimerRemainingSeconds <= minutes * 60
+                    FilterChip(
+                        selected = isApproxSelected,
+                        onClick = { onSetSleepTimer(minutes) },
+                        label = { Text("${minutes}m") },
+                        modifier = Modifier.testTag("sleep_timer_chip_${minutes}m")
+                    )
+                }
+            }
         }
     }
+}
+
+private fun formatTimerCountdown(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return "%02d:%02d".format(mins, secs)
 }
 
 @Composable
@@ -840,7 +1010,7 @@ private fun TranslationOutputCard(
                     ) {
                         OutlinedButton(
                             onClick = { onSpeak(result.translatedText, result.targetLanguage) },
-                            modifier = Modifier.height(44.dp),
+                            modifier = Modifier.height(48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Filled.RecordVoiceOver, contentDescription = "Speak translation", modifier = Modifier.size(16.dp))
@@ -849,7 +1019,7 @@ private fun TranslationOutputCard(
                         }
                         OutlinedButton(
                             onClick = { onSave(result) },
-                            modifier = Modifier.height(44.dp),
+                            modifier = Modifier.height(48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Filled.BookmarkAdd, contentDescription = "Save translation", modifier = Modifier.size(16.dp))
@@ -860,7 +1030,7 @@ private fun TranslationOutputCard(
                             onClick = { onShareToChatbox(result) },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp),
+                                .height(48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Filled.Forum, contentDescription = "Share to chatbox", modifier = Modifier.size(16.dp))
@@ -868,6 +1038,59 @@ private fun TranslationOutputCard(
                             Text("Share", maxLines = 1)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedHistoryFilterBar(
+    query: String,
+    selectedLanguage: String,
+    availableLanguages: List<String>,
+    onQueryChange: (String) -> Unit,
+    onSelectLanguage: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Search saved phrases or stations…") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search history") },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("history_search_input")
+        )
+        if (availableLanguages.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "lang_all") {
+                    FilterChip(
+                        selected = selectedLanguage.isBlank(),
+                        onClick = { if (selectedLanguage.isNotBlank()) onSelectLanguage(selectedLanguage) },
+                        label = { Text("All Languages") },
+                        modifier = Modifier.testTag("history_filter_all")
+                    )
+                }
+                items(availableLanguages, key = { it }) { lang ->
+                    FilterChip(
+                        selected = selectedLanguage.equals(lang, ignoreCase = true),
+                        onClick = { onSelectLanguage(lang) },
+                        label = { Text(lang) },
+                        modifier = Modifier.testTag("history_filter_$lang")
+                    )
                 }
             }
         }
@@ -907,7 +1130,7 @@ private fun SavedTranslationCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Filled.DeleteOutline,
                     contentDescription = "Delete saved translation",

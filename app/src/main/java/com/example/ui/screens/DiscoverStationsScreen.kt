@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.FavoriteStation
 import com.example.data.model.RadioStation
+import com.example.data.model.StreamQuality
 import com.example.media.PlaybackState
 import com.example.ui.components.FoldablePostureInfo
 import com.example.ui.components.SignalWaveformVisualizer
@@ -86,6 +87,7 @@ fun DiscoverStationsScreen(
     onOpenTranslator: () -> Unit,
     onOpenChatbox: () -> Unit,
     onRefresh: () -> Unit,
+    activeStreamQuality: StreamQuality = StreamQuality.HIGH,
     modifier: Modifier = Modifier
 ) {
     var favoritesOnly by remember { mutableStateOf(false) }
@@ -117,6 +119,7 @@ fun DiscoverStationsScreen(
                 onPlayStation = onPlayStation,
                 onToggleFavorite = onToggleFavorite,
                 onRefresh = onRefresh,
+                activeStreamQuality = activeStreamQuality,
                 showHero = false,
                 modifier = Modifier
                     .weight(1.15f)
@@ -152,6 +155,7 @@ fun DiscoverStationsScreen(
             onPlayStation = onPlayStation,
             onToggleFavorite = onToggleFavorite,
             onRefresh = onRefresh,
+            activeStreamQuality = activeStreamQuality,
             showHero = !posture.isTabletop,
             modifier = modifier.fillMaxSize()
         )
@@ -175,6 +179,7 @@ private fun StationListPane(
     onPlayStation: (RadioStation) -> Unit,
     onToggleFavorite: (RadioStation, Boolean) -> Unit,
     onRefresh: () -> Unit,
+    activeStreamQuality: StreamQuality,
     showHero: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -281,8 +286,31 @@ private fun StationListPane(
 
         item(key = "language_chips") {
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                item(key = "chip_quality") {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (activeStreamQuality == StreamQuality.LOW_DATA) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        modifier = Modifier.testTag("stream_quality_indicator")
+                    ) {
+                        Text(
+                            text = if (activeStreamQuality == StreamQuality.LOW_DATA) "DATA SAVER" else "HI-FI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeStreamQuality == StreamQuality.LOW_DATA) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
                 item(key = "chip_favorites") {
                     FilterChip(
                         selected = favoritesOnly,

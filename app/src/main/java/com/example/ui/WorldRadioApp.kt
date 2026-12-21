@@ -163,6 +163,10 @@ private fun AuthenticatedWorldRadioShell(
     val translatingMessageIds by viewModel.translatingMessageIds.collectAsStateWithLifecycle()
     val aiHostUiState by viewModel.aiHostUiState.collectAsStateWithLifecycle()
     val aiHostHistory by viewModel.aiHostHistory.collectAsStateWithLifecycle()
+    val activeStreamQuality by viewModel.activeStreamQuality.collectAsStateWithLifecycle()
+    val sleepTimerRemainingSeconds by viewModel.sleepTimerRemainingSeconds.collectAsStateWithLifecycle()
+    val selectedChatChannel by viewModel.selectedChatChannel.collectAsStateWithLifecycle()
+    val effectiveChatChannel by viewModel.effectiveChatChannel.collectAsStateWithLifecycle()
 
     val posture = rememberFoldablePosture()
     val navController = rememberNavController()
@@ -190,7 +194,8 @@ private fun AuthenticatedWorldRadioShell(
     }
 
     val targetLang = (profileState as? UiState.Success)?.data?.targetLanguage ?: "English"
-    val favoriteIds = ((favoritesState as? UiState.Success)?.data.orEmpty()).map { it.id }.toSet()
+    val favoriteStations = ((favoritesState as? UiState.Success)?.data.orEmpty()).map { it.toRadioStation() }
+    val favoriteIds = favoriteStations.map { it.id }.toSet()
 
     NavigationSuiteScaffold(
         navigationSuiteItems = {
@@ -288,7 +293,8 @@ private fun AuthenticatedWorldRadioShell(
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onOpenTranslator = { navigateTo(WorldRadioDestination.TRANSLATE) },
                                 onOpenChatbox = { navigateTo(WorldRadioDestination.CHATBOX) },
-                                onRefresh = { viewModel.loadStations() }
+                                onRefresh = { viewModel.loadStations() },
+                                activeStreamQuality = activeStreamQuality
                             )
                         }
                         composable(WorldRadioDestination.TRANSLATE.route) {
@@ -312,13 +318,15 @@ private fun AuthenticatedWorldRadioShell(
                                     viewModel.shareTranslationToChatbox(res)
                                     navigateTo(WorldRadioDestination.CHATBOX)
                                 },
-                                onDeleteSavedTranslation = viewModel::deleteSavedTranslation
+                                onDeleteSavedTranslation = viewModel::deleteSavedTranslation,
+                                sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+                                onSetSleepTimer = viewModel::setSleepTimer
                             )
                         }
                         composable(WorldRadioDestination.CHATBOX.route) {
                             ChatboxScreen(
                                 currentUserId = currentUserId,
-                                currentStation = playbackState.currentStation,
+                                currentStation = effectiveChatChannel,
                                 messagesState = messagesState,
                                 messageTranslations = messageTranslations,
                                 translatingMessageIds = translatingMessageIds,
@@ -329,7 +337,12 @@ private fun AuthenticatedWorldRadioShell(
                                 onSendChatMessage = viewModel::sendChatMessage,
                                 onDeleteChatMessage = viewModel::deleteChatMessage,
                                 onTranslateMessage = viewModel::translateChatMessageInline,
-                                onAskAiHost = viewModel::askAiHost
+                                onAskAiHost = viewModel::askAiHost,
+                                tunedStation = playbackState.currentStation,
+                                favoriteStations = favoriteStations,
+                                isFollowingTuner = selectedChatChannel == null,
+                                onSelectChatChannel = viewModel::selectChatChannel,
+                                onEditChatMessage = viewModel::editChatMessage
                             )
                         }
                         composable(WorldRadioDestination.PROFILE.route) {

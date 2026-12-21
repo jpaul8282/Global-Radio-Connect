@@ -272,6 +272,42 @@ test("ChannelMessage Chatbox: channel-filtered queries succeed, unfiltered fails
     bobDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").delete()
   );
 
+  // Alice can edit her own message text (mirrors FirestoreRepository.updateChannelMessage)
+  await assertSucceeds(
+    aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").update({
+      text: "Great jazz track playing right now — live from Paris!",
+    })
+  );
+
+  // Alice cannot post an empty message update
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").update({
+      text: "",
+    })
+  );
+
+  // Alice cannot mutate immutable authorId, channelId, messageType, or createdAt
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").update({
+      authorId: BOB_UID,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").update({
+      channelId: "other_channel",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").update({
+      messageType: "TRANSLATION_SHARE",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").update({
+      createdAt: new Date(Date.now() - 100),
+    })
+  );
+
   // Alice can delete her own message
   await assertSucceeds(
     aliceDb.collection("channels").doc(channelId).collection("messages").doc("msg_1").delete()
